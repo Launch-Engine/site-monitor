@@ -84,7 +84,8 @@ jobs:
           EOF
           cat > pages.spec.js <<'EOF'
           const fs = require('fs')
-          const { test, expect } = require('@playwright/test')
+          const base = require('@playwright/test')
+          const { expect } = base
           const BASE = 'http://localhost:4173'
           const WIDTHS = { phone: 375, desktop: 1440 }
           const MAX = Number(process.env.MAX_PAGES || 40)
@@ -105,13 +106,25 @@ jobs:
             return ['/']
           }
 
+          // One tab per width per worker, reused page after page, so shared
+          // files (fonts, scripts, images, embeds) come from the cache. A fresh
+          // tab per page took 40 to 55s a page instead of under 1s.
+          const test = base.test.extend({
+            tabs: [async ({ browser }, use) => {
+              const tabs = {}
+              for (const [name, width] of Object.entries(WIDTHS)) tabs[name] = await browser.newPage({ viewport: { width, height: 900 } })
+              await use(tabs)
+              for (const tab of Object.values(tabs)) await tab.close()
+            }, { scope: 'worker' }]
+          })
+
           for (const path of pages()) {
-            test(`${path} loads and fits a phone screen`, async ({ browser }) => {
+            test(`${path} loads and fits a phone screen`, async ({ tabs }) => {
               const problems = []
-              for (const [name, width] of Object.entries(WIDTHS)) {
-                const page = await browser.newPage({ viewport: { width, height: 900 } })
+              for (const [name, page] of Object.entries(tabs)) {
                 const errors = []
-                page.on('pageerror', e => errors.push(e.message.split('\n')[0]))
+                const onError = e => errors.push(e.message.split('\n')[0])
+                page.on('pageerror', onError)
                 const res = await page.goto(BASE + path, { waitUntil: 'load' }).catch(e => ({ status: () => 0, err: e.message }))
                 const status = res.status()
                 if (status !== 200) problems.push(`${path} answered ${status || res.err} (${name})`)
@@ -120,7 +133,7 @@ jobs:
                   if (wide > 1) problems.push(`${path} is ${wide}px wider than a phone screen; something overflows`)
                 }
                 if (errors.length) console.log(`Script error (not failing the check): ${path} (${name}): ${errors[0]}`)
-                await page.close()
+                page.off('pageerror', onError)
               }
               expect(problems, problems.join('\n')).toEqual([])
             })
