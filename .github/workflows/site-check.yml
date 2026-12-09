@@ -69,25 +69,35 @@ jobs:
           npm init -y > /dev/null && npm i --no-audit --no-fund @playwright/test@1 > /dev/null
           cat > playwright.config.js <<'EOF'
           const { defineConfig } = require('@playwright/test')
+          // One test per page (pages.spec.js), each with its own 60s, run 4 at a
+          // time. A single test for every page ran out of time as sites grew
+          // (site-falconco, 53 pages, 2026-12-09) and named no page when it did.
           module.exports = defineConfig({
             testDir: '.',
             timeout: 60_000,
+            fullyParallel: true,
+            workers: 4,
             retries: 1,
             reporter: [['list'], ['html', { open: 'never' }]],
             use: { trace: 'retain-on-failure', screenshot: 'only-on-failure' }
           })
           EOF
           cat > pages.spec.js <<'EOF'
-          const { test, expect } = require('@playwright/test')
+          const fs = require('fs')
+          const base = require('@playwright/test')
+          const { expect } = base
           const BASE = 'http://localhost:4173'
           const WIDTHS = { phone: 375, desktop: 1440 }
           const MAX = Number(process.env.MAX_PAGES || 40)
 
-          async function pages() {
+          // Tests are made when this file loads, so the page list is read
+          // without waiting: from PAGES, or the sitemap.xml the next step
+          // saved here, or just /.
+          function pages() {
             const given = (process.env.PAGES || '').split(',').map(s => s.trim()).filter(Boolean)
             if (given.length) return given
             try {
-              const xml = await (await fetch(`${BASE}/sitemap.xml`)).text()
+              const xml = fs.readFileSync('sitemap.xml', 'utf8')
               const paths = [...xml.matchAll(/<loc>\s*([^<]+?)\s*<\/loc>/g)]
                 .map(m => { try { return new URL(m[1]).pathname } catch { return null } })
                 .filter(p => p && !/\.(xml|pdf)$/.test(p))
@@ -96,13 +106,22 @@ jobs:
             return ['/']
           }
 
-          test('site pages load and fit a phone screen', async ({ browser }) => {
-            const list = await pages()
-            const problems = []
-            const warnings = []
-            for (const [name, width] of Object.entries(WIDTHS)) {
-              const page = await browser.newPage({ viewport: { width, height: 900 } })
-              for (const path of list) {
+          // One tab per width per worker, reused page after page, so shared
+          // files (fonts, scripts, images, embeds) come from the cache. A fresh
+          // tab per page took 40 to 55s a page instead of under 1s.
+          const test = base.test.extend({
+            tabs: [async ({ browser }, use) => {
+              const tabs = {}
+              for (const [name, width] of Object.entries(WIDTHS)) tabs[name] = await browser.newPage({ viewport: { width, height: 900 } })
+              await use(tabs)
+              for (const tab of Object.values(tabs)) await tab.close()
+            }, { scope: 'worker' }]
+          })
+
+          for (const path of pages()) {
+            test(`${path} loads and fits a phone screen`, async ({ tabs }) => {
+              const problems = []
+              for (const [name, page] of Object.entries(tabs)) {
                 const errors = []
                 const onError = e => errors.push(e.message.split('\n')[0])
                 page.on('pageerror', onError)
@@ -113,15 +132,12 @@ jobs:
                   const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
                   if (wide > 1) problems.push(`${path} is ${wide}px wider than a phone screen; something overflows`)
                 }
-                if (errors.length) warnings.push(`${path} (${name}): ${errors[0]}`)
+                if (errors.length) console.log(`Script error (not failing the check): ${path} (${name}): ${errors[0]}`)
                 page.off('pageerror', onError)
               }
-              await page.close()
-            }
-            console.log(`Checked ${list.length} page(s) at ${Object.keys(WIDTHS).join(' and ')} width.`)
-            if (warnings.length) console.log(`Script errors (not failing the check):\n  ${[...new Set(warnings)].join('\n  ')}`)
-            expect(problems, problems.join('\n')).toEqual([])
-          })
+              expect(problems, problems.join('\n')).toEqual([])
+            })
+          }
           EOF
           npx playwright install --with-deps chromium > /dev/null
 
@@ -130,7 +146,9 @@ jobs:
         env:
           PAGES: ${{ inputs.pages }}
           MAX_PAGES: ${{ inputs.max-pages }}
-        run: npx playwright test
+        run: |
+          curl -sf -o sitemap.xml http://localhost:4173/sitemap.xml || rm -f sitemap.xml
+          npx playwright test
 
       - name: Report
         if: failure()
