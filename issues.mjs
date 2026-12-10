@@ -20,7 +20,7 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-const URL_DEFAULT = 'https://api.app.launchengine.com/api/issues/external'
+const URL_DEFAULT = 'https://app.launchengine.com/api/issues/external'
 const MAX_POSTS = 30
 const TIMEOUT_MS = 15_000
 const EMAIL = /[^\s@<>()"']*@[^\s@<>()"']+/g

@@ -121,7 +121,7 @@ printed but do not fail the check, because third-party embeds throw.
 ## Bugs board
 
 `monitor.yml`, `forms.yml` and `form-sweep.yml` also send every failure to
-Mission Control's Bugs board (`POST https://api.app.launchengine.com/api/issues/external`,
+Mission Control's Bugs board (`POST https://app.launchengine.com/api/issues/external`,
 `issues.mjs`). Slack is unchanged and still posts first. Indexing and the PR
 check (`site-check.yml`) are not sent.
 
