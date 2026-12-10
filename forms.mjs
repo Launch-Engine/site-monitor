@@ -43,7 +43,15 @@ const SECRET = process.env.FORM_CHECK_SECRET
 const CHECK_NAME = 'LaunchEngine form check'
 
 const failures = []
-const say = (ok, site, what, detail = '') => {
+// Every check, pass and fail, for issues.mjs (the Bugs board). meta.id is the
+// stable check id (the same problem keeps the same id run after run); meta.label
+// a short stable title; meta.status an HTTP status when there is one; meta.safe
+// is the only detail that is sent (never the Slack line: it can carry masked
+// addresses); meta.event marks a one-off (a submission), which never "recovers".
+const results = []
+const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+const say = (ok, site, what, detail = '', meta = {}) => {
+  results.push({ key: `${slug(site.name)}:${meta.id}`, ok: !!ok, site: site.name, title: `${site.name}: ${meta.label || what}`, check: meta.label || what, status: meta.status ?? null, details: ok ? '' : String(meta.safe ?? ''), event: !!meta.event })
   const tag = ok === 'warn' ? 'warn' : ok ? 'ok  ' : 'FAIL'
   console.log(`  ${tag}  ${what}${detail ? `  (${detail})` : ''}`)
   if (!ok) failures.push(`${site.name}: ${what}${detail ? ` (${detail})` : ''}`)
@@ -128,40 +136,41 @@ async function checkSite(site) {
   try {
     setup = await status(site, '?setup=1')
   } catch (e) {
-    return say(false, site, 'form status answers', e.message)
+    return say(false, site, 'form status answers', e.message, { id: 'status', label: 'form status answers', safe: e.message })
   }
   const live = await liveForms(site)
   const netlifyForms = await netlify(`/sites/${site.netlify}/forms`)
   const hooks = (await netlify(`/hooks?site_id=${site.netlify}`)).filter(h => h.type === 'email' && h.event === 'submission_created' && !h.disabled)
-  say(Object.keys(live).length > 0, site, `found the live forms`, Object.keys(live).join(', ') || 'none')
+  say(Object.keys(live).length > 0, site, `found the live forms`, Object.keys(live).join(', ') || 'none', { id: 'live-forms', label: 'found the live forms', safe: 'none found' })
 
   for (const [name, form] of Object.entries(live)) {
     const route = setup.routes[name]
-    say(!!route, site, `${name} (${form.page}) has a route`, route ? '' : 'add it to netlify/functions/lib/forms.json')
+    const f = `form:${slug(name)}`
+    say(!!route, site, `${name} (${form.page}) has a route`, route ? '' : 'add it to netlify/functions/lib/forms.json', { id: `${f}:route`, label: `${name} has a route`, safe: 'no route; add it to netlify/functions/lib/forms.json' })
     const collected = netlifyForms.find(f => f.name === name)
-    say(!!collected, site, `${name}: Netlify collects it`, collected ? '' : 'Netlify Forms has no form by this name; submissions would be lost')
+    say(!!collected, site, `${name}: Netlify collects it`, collected ? '' : 'Netlify Forms has no form by this name; submissions would be lost', { id: `${f}:netlify`, label: `${name}: Netlify collects it`, safe: 'Netlify Forms has no form by this name; submissions would be lost' })
     if (!route) continue
     if (setup.sender) {
       const doubles = hooks.filter(h => !h.form_id || h.form_id === collected?.id)
-      if (doubles.length) say('warn', site, `${name}: Netlify notifications still on too`, `remove ${doubles.map(h => h.data.email).join(', ')} or people get two emails`)
-      else say(true, site, `${name}: emailed by our sender`, route.email.join(', '))
+      if (doubles.length) say('warn', site, `${name}: Netlify notifications still on too`, `remove ${doubles.map(h => h.data.email).join(', ')} or people get two emails`, { id: `${f}:email`, label: `${name}: Netlify notifications still on too` })
+      else say(true, site, `${name}: emailed by our sender`, route.email.join(', '), { id: `${f}:email`, label: `${name}: emailed by our sender` })
     } else {
       const covered = new Set(hooks.filter(h => !h.form_id || h.form_id === collected?.id).map(h => h.data.email.toLowerCase()))
       const missing = route.email.filter(e => !covered.has(e.toLowerCase()))
-      say(!missing.length, site, `${name}: Netlify emails ${route.email.join(', ') || 'nobody'}`, missing.length ? `nobody emails ${missing.join(', ')}` : 'our sender not set up yet')
+      say(!missing.length, site, `${name}: Netlify emails ${route.email.join(', ') || 'nobody'}`, missing.length ? `nobody emails ${missing.join(', ')}` : 'our sender not set up yet', { id: `${f}:email`, label: `${name}: Netlify emails the route's recipients`, safe: 'a recipient on the route is not emailed by Netlify' })
     }
     if (route.leads) {
-      if (route.leads.monday) say(setup.monday === 'ok', site, `${name}: monday lead board ready`, setup.monday)
-      if (route.leads.workspace) say(setup.workspace === 'set up', site, `${name}: workspace intake set up`, setup.workspace)
+      if (route.leads.monday) say(setup.monday === 'ok', site, `${name}: monday lead board ready`, setup.monday, { id: `${f}:monday`, label: `${name}: monday lead board ready`, safe: setup.monday })
+      if (route.leads.workspace) say(setup.workspace === 'set up', site, `${name}: workspace intake set up`, setup.workspace, { id: `${f}:workspace`, label: `${name}: workspace intake set up`, safe: setup.workspace })
     }
   }
   // Between nightly counts: any real email that failed or had no route lately.
   const recent = await status(site, `?since=${encodeURIComponent(new Date(Date.now() - 2 * 3600e3).toISOString())}`).catch(() => ({ deliveries: [] }))
   const bad = recent.deliveries.filter(d => !d.check && ['failed', 'no_route'].includes(d.status))
-  say(!bad.length, site, 'no failed form emails in the last 2 hours', bad.map(d => `${d.form} ${d.status}${d.error ? `: ${d.error}` : ''}`).join('; '))
+  say(!bad.length, site, 'no failed form emails in the last 2 hours', bad.map(d => `${d.form} ${d.status}${d.error ? `: ${d.error}` : ''}`).join('; '), { id: 'recent-failed', label: 'no failed form emails in the last 2 hours', safe: bad.map(d => `${d.form} ${d.status}`).join('; ') })
 
   for (const name of Object.keys(setup.routes)) {
-    if (!live[name]) say('warn', site, `${name} has a route but isn't on any page`, 'remove the route, or the page lost its form')
+    if (!live[name]) say('warn', site, `${name} has a route but isn't on any page`, 'remove the route, or the page lost its form', { id: `form:${slug(name)}:orphan-route` })
   }
 
   if (TEST) await testSite(site, setup, live, netlifyForms)
@@ -170,18 +179,19 @@ async function checkSite(site) {
 
 async function testSite(site, setup, live, netlifyForms) {
   if (!setup.sender) {
-    return say('warn', site, 'test submissions skipped', "our sender isn't set up, so a test would email real people through Netlify's notifications")
+    return say('warn', site, 'test submissions skipped', "our sender isn't set up, so a test would email real people through Netlify's notifications", { id: 'test-skipped' })
   }
   for (const [name, form] of Object.entries(live)) {
     const route = setup.routes[name]
     const collected = netlifyForms.find(f => f.name === name)
+    const t = `form:${slug(name)}:test`
     if (!route || !collected) continue
     // Netlify's own notifications can't tell a test from a person: while one
     // still emails someone outside LaunchEngine, this form isn't tested.
     const outside = (await netlify(`/hooks?site_id=${site.netlify}`))
       .filter(h => h.type === 'email' && h.event === 'submission_created' && !h.disabled && (!h.form_id || h.form_id === collected.id))
       .map(h => h.data.email).filter(e => !/@launchengine\.com$/i.test(e))
-    if (outside.length) { say('warn', site, `${name}: test skipped`, `Netlify still emails ${outside.join(', ')} directly; remove that notification first`); continue }
+    if (outside.length) { say('warn', site, `${name}: test skipped`, `Netlify still emails ${outside.join(', ')} directly; remove that notification first`, { id: `${t}-skipped` }); continue }
     const email = checkEmail()
     const started = new Date(Date.now() - 5000).toISOString()
     const fields = Object.fromEntries(Object.entries(form.fields).map(([k, v]) => [k, v === '__EMAIL__' ? email : v]))
@@ -190,7 +200,7 @@ async function testSite(site, setup, live, netlifyForms) {
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ 'form-name': name, ...fields }).toString()
     })
-    if (res.status >= 400) { say(false, site, `${name}: test accepted`, `the site answered ${res.status}`); continue }
+    if (res.status >= 400) { say(false, site, `${name}: test accepted`, `the site answered ${res.status}`, { id: `${t}-accepted`, label: `${name}: test accepted`, status: res.status, safe: `the site answered ${res.status}` }); continue }
 
     let submission = null
     for (let i = 0; i < 12 && !submission; i++) {
@@ -202,12 +212,12 @@ async function testSite(site, setup, live, netlifyForms) {
       // Netlify's filter flagging our own test says nothing about the form; a
       // warning, not an alert (Oct 28, 2026: 3 of 4 tests flagged in a day).
       // The sweep watches the spam folder for real people.
-      if (spam) say('warn', site, `${name}: test flagged as spam by Netlify`, 'not tested this run; deleted')
-      else say(false, site, `${name}: test saved in Netlify Forms`, 'not there after a minute')
+      if (spam) say('warn', site, `${name}: test flagged as spam by Netlify`, 'not tested this run; deleted', { id: `${t}-saved` })
+      else say(false, site, `${name}: test saved in Netlify Forms`, 'not there after a minute', { id: `${t}-saved`, label: `${name}: test saved in Netlify Forms`, safe: 'not there after a minute' })
       if (spam) await netlify(`/submissions/${spam.id}`, { method: 'DELETE' }).catch(() => {})
       continue
     }
-    say(true, site, `${name}: test saved in Netlify Forms`)
+    say(true, site, `${name}: test saved in Netlify Forms`, '', { id: `${t}-saved` })
 
     let delivery = null
     for (let i = 0; i < 12 && !delivery; i++) {
@@ -215,16 +225,16 @@ async function testSite(site, setup, live, netlifyForms) {
       if (!delivery) await sleep(5000)
     }
     const good = delivery && (delivery.status === 'checked' || (delivery.status === 'no_email' && !route.email.length))
-    say(!!good, site, `${name}: email sent (sandbox) to ${route.email.join(', ')}`, delivery ? delivery.status + (delivery.error ? `: ${delivery.error}` : '') : 'no delivery line after a minute')
+    say(!!good, site, `${name}: email sent (sandbox) to ${route.email.join(', ')}`, delivery ? delivery.status + (delivery.error ? `: ${delivery.error}` : '') : 'no delivery line after a minute', { id: `${t}-email`, label: `${name}: test email sent (sandbox)`, safe: delivery ? `delivery ${delivery.status}` : 'no delivery line after a minute' })
 
     if (route.leads) {
       const lead = await fetch(`${site.url}/.netlify/functions/create-lead`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: CHECK_NAME, email, phone: '719-555-0100', source: route.leads.source, message: 'Automated form check' })
       }).then(r => r.json()).catch(e => ({ error: e.message }))
-      if (route.leads.workspace) say(lead.check === 'ok', site, `${name}: workspace would save the lead (dry run)`, lead.check === 'ok' ? '' : JSON.stringify(lead))
+      if (route.leads.workspace) say(lead.check === 'ok', site, `${name}: workspace would save the lead (dry run)`, lead.check === 'ok' ? '' : JSON.stringify(lead), { id: `${t}-lead`, label: `${name}: workspace would save the lead (dry run)`, safe: 'the dry-run lead was not accepted' })
     }
-    await netlify(`/submissions/${submission.id}`, { method: 'DELETE' }).then(() => say(true, site, `${name}: test deleted from Netlify Forms`), e => say(false, site, `${name}: test deleted`, e.message))
+    await netlify(`/submissions/${submission.id}`, { method: 'DELETE' }).then(() => say(true, site, `${name}: test deleted from Netlify Forms`, '', { id: `${t}-deleted` }), e => say(false, site, `${name}: test deleted`, e.message, { id: `${t}-deleted`, label: `${name}: test deleted from Netlify Forms`, safe: e.message }))
   }
 }
 
@@ -243,22 +253,24 @@ async function countSite(site, setup, netlifyForms) {
       const when = new Date(s.created_at).toLocaleString('en-US', { timeZone: 'America/Denver', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
       const who = `${form.name} at ${when} (${mask(s.email || s.data?.email)})`
       const d = byId[s.id]
-      if (!route) say(false, site, `${who}: no route`, 'it is in Netlify Forms; nobody was told')
+      const c = `form:${slug(form.name)}:count`
+      if (!route) say(false, site, `${who}: no route`, 'it is in Netlify Forms; nobody was told', { id: `${c}:no-route`, label: `${form.name}: a real submission has no route`, safe: 'a real submission is in Netlify Forms and nobody was told', event: true })
       else if (!d) {
-        if (firstLogged && s.created_at >= firstLogged) say(false, site, `${who}: never reached our sender`, 'it is in Netlify Forms; check submission-created')
-      } else if (!['sent', 'no_email', 'netlify_emails'].includes(d.status)) say(false, site, `${who}: email ${d.status}`, d.error || '')
-      if (route?.leads && (s.email || s.data?.email)) leadEmails[sha(s.email || s.data.email)] = { who, leads: route.leads }
+        if (firstLogged && s.created_at >= firstLogged) say(false, site, `${who}: never reached our sender`, 'it is in Netlify Forms; check submission-created', { id: `${c}:never-reached`, label: `${form.name}: a real submission never reached our sender`, safe: 'it is in Netlify Forms; check submission-created', event: true })
+      } else if (!['sent', 'no_email', 'netlify_emails'].includes(d.status)) say(false, site, `${who}: email ${d.status}`, d.error || '', { id: `${c}:email`, label: `${form.name}: a real submission's email did not go out`, safe: `delivery ${d.status}`, event: true })
+      if (route?.leads && (s.email || s.data?.email)) leadEmails[sha(s.email || s.data.email)] = { who, form: form.name, leads: route.leads }
     }
   }
   const hashes = Object.keys(leadEmails)
   if (hashes.length) {
     const found = await status(site, '', { method: 'POST', body: JSON.stringify({ since: new Date(Date.parse(since) - 3600e3).toISOString(), emails_sha256: hashes }) })
-    for (const [h, { who, leads }] of Object.entries(leadEmails)) {
-      if (leads.workspace) say(Array.isArray(found.workspace) && found.workspace.includes(h), site, `${who}: lead in the workspace`, Array.isArray(found.workspace) ? '' : found.workspace)
-      if (leads.monday) say(Array.isArray(found.monday) && found.monday.includes(h), site, `${who}: lead in monday`, Array.isArray(found.monday) ? '' : found.monday)
+    for (const [h, { who, form, leads }] of Object.entries(leadEmails)) {
+      const c = `form:${slug(form)}:count`
+      if (leads.workspace) say(Array.isArray(found.workspace) && found.workspace.includes(h), site, `${who}: lead in the workspace`, Array.isArray(found.workspace) ? '' : found.workspace, { id: `${c}:lead-workspace`, label: `${form}: a real lead is not in the workspace`, safe: Array.isArray(found.workspace) ? 'a real lead did not reach the workspace' : String(found.workspace), event: true })
+      if (leads.monday) say(Array.isArray(found.monday) && found.monday.includes(h), site, `${who}: lead in monday`, Array.isArray(found.monday) ? '' : found.monday, { id: `${c}:lead-monday`, label: `${form}: a real lead is not in monday`, safe: Array.isArray(found.monday) ? 'a real lead did not reach monday' : String(found.monday), event: true })
     }
   }
-  say(true, site, `counted ${real} real submission${real === 1 ? '' : 's'} in the last 26 hours`)
+  say(true, site, `counted ${real} real submission${real === 1 ? '' : 's'} in the last 26 hours`, '', { id: 'count', event: true })
 }
 
 if (!TOKEN || !SECRET) {
@@ -272,7 +284,7 @@ if (!TOKEN || !SECRET) {
 async function sweepSite(site) {
   console.log(`\n${site.name}  ${site.url}  (sweep${DRY ? ', dry run' : ''})`)
   const setup = await status(site, '?setup=1')
-  if (!setup.sender) return say('warn', site, 'sweep skipped', 'our sender is not set up on this site')
+  if (!setup.sender) return say('warn', site, 'sweep skipped', 'our sender is not set up on this site', { id: 'sweep-skipped' })
   const since = new Date(Date.now() - 48 * 3600e3).toISOString()
   const settled = Date.now() - 3 * 60e3 // the event normally runs within seconds
   const logged = new Set((await status(site, `?since=${encodeURIComponent(since)}`)).deliveries.map(d => d.id))
@@ -284,25 +296,27 @@ async function sweepSite(site) {
       missing++
       const when = new Date(s.created_at).toLocaleString('en-US', { timeZone: 'America/Denver', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
       const who = `${form.name} at ${when} (${mask(s.email || s.data?.email)})`
-      if (DRY) { say('warn', site, `${who}: would deliver now`); continue }
+      const w = `form:${slug(form.name)}:sweep`
+      if (DRY) { say('warn', site, `${who}: would deliver now`, '', { id: `${w}:dry`, event: true }); continue }
       const res = await fetch(`${site.url}/.netlify/functions/form-redeliver`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Form-Check-Secret': SECRET },
         body: JSON.stringify({ payload: { id: s.id, form_name: form.name, created_at: s.created_at, email: s.email, name: s.name, data: s.data, human_fields: s.human_fields } })
       }).catch(e => ({ ok: false, status: 0, json: async () => ({ error: e.message }) }))
-      if (res.status === 404) return say(false, site, `${who}: never delivered`, 'form-redeliver is not deployed on the site')
+      if (res.status === 404) return say(false, site, `${who}: never delivered`, 'form-redeliver is not deployed on the site', { id: 'sweep:no-redeliver', label: 'form-redeliver is not deployed on the site', status: 404, safe: 'form-redeliver is not deployed on the site' })
       const out = await res.json().catch(() => ({}))
-      if (res.ok && out.result === 'already delivered') say(false, site, `${who}: claimed but no delivery line`, 'a delivery stopped part way; check submission-created by hand')
-      else if (res.ok) say(false, site, `${who}: rescued, delivered late by the sweep`, `${out.result}; Netlify never ran submission-created for it`)
-      else say(false, site, `${who}: sweep could not deliver it`, `form-redeliver answered ${res.status}${out.result || out.error ? `: ${out.result || out.error}` : ''}`)
+      if (res.ok && out.result === 'already delivered') say(false, site, `${who}: claimed but no delivery line`, 'a delivery stopped part way; check submission-created by hand', { id: `${w}:claimed`, label: `${form.name}: a submission was claimed but has no delivery line`, safe: 'a delivery stopped part way; check submission-created by hand', event: true })
+      else if (res.ok) say(false, site, `${who}: rescued, delivered late by the sweep`, `${out.result}; Netlify never ran submission-created for it`, { id: `${w}:rescued`, label: `${form.name}: the sweep rescued a submission Netlify never delivered`, safe: 'Netlify never ran submission-created for it; the sweep delivered it', event: true })
+      else say(false, site, `${who}: sweep could not deliver it`, `form-redeliver answered ${res.status}${out.result || out.error ? `: ${out.result || out.error}` : ''}`, { id: `${w}:failed`, label: `${form.name}: the sweep could not deliver a submission`, status: res.status, safe: `form-redeliver answered ${res.status}`, event: true })
     }
   }
-  if (!missing) say(true, site, 'every real submission of the last 48 hours has a delivery line')
+  if (!missing) say(true, site, 'every real submission of the last 48 hours has a delivery line', '', { id: 'sweep', event: true })
 }
 
 for (const site of sites) {
-  if (SWEEP) { try { await sweepSite(site) } catch (e) { say(false, site, 'form sweep ran', e.message) } continue }
-  try { await checkSite(site) } catch (e) { say(false, site, 'form checks ran', e.message) }
+  if (SWEEP) { try { await sweepSite(site) } catch (e) { say(false, site, 'form sweep ran', e.message, { id: 'sweep-ran', label: 'form sweep ran', safe: e.message }) } continue }
+  try { await checkSite(site) } catch (e) { say(false, site, 'form checks ran', e.message, { id: 'checks-ran', label: 'form checks ran', safe: e.message }) }
 }
 writeFileSync('failures.txt', failures.join('\n') + (failures.length ? '\n' : ''))
+writeFileSync('results.json', JSON.stringify(results))
 console.log(failures.length ? `\n${failures.length} problem${failures.length === 1 ? '' : 's'}` : '\nAll forms OK')
 process.exit(failures.length ? 1 : 0)
