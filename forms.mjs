@@ -275,7 +275,11 @@ async function sweepSite(site) {
   if (!setup.sender) return say('warn', site, 'sweep skipped', 'our sender is not set up on this site')
   const since = new Date(Date.now() - 48 * 3600e3).toISOString()
   const settled = Date.now() - 3 * 60e3 // the event normally runs within seconds
-  const logged = new Set((await status(site, `?since=${encodeURIComponent(since)}`)).deliveries.map(d => d.id))
+  // An email that failed is handed over too: the site tries it again, at most
+  // once an hour (Dec 1, 2026: SendGrid out of credits, a vendor question lost).
+  const { deliveries } = await status(site, `?since=${encodeURIComponent(since)}`)
+  const failed = new Set(deliveries.filter(d => !d.check && d.status === 'failed').map(d => d.id))
+  const logged = new Set(deliveries.map(d => d.id).filter(id => !failed.has(id)))
   let missing = 0
   for (const form of await netlify(`/sites/${site.netlify}/forms`)) {
     const subs = (await netlify(`/forms/${form.id}/submissions?per_page=100`))
@@ -284,19 +288,24 @@ async function sweepSite(site) {
       missing++
       const when = new Date(s.created_at).toLocaleString('en-US', { timeZone: 'America/Denver', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
       const who = `${form.name} at ${when} (${mask(s.email || s.data?.email)})`
-      if (DRY) { say('warn', site, `${who}: would deliver now`); continue }
+      if (DRY) { say('warn', site, `${who}: would ${failed.has(s.id) ? 'retry the failed email' : 'deliver'} now`); continue }
       const res = await fetch(`${site.url}/.netlify/functions/form-redeliver`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Form-Check-Secret': SECRET },
         body: JSON.stringify({ payload: { id: s.id, form_name: form.name, created_at: s.created_at, email: s.email, name: s.name, data: s.data, human_fields: s.human_fields } })
       }).catch(e => ({ ok: false, status: 0, json: async () => ({ error: e.message }) }))
       if (res.status === 404) return say(false, site, `${who}: never delivered`, 'form-redeliver is not deployed on the site')
       const out = await res.json().catch(() => ({}))
-      if (res.ok && out.result === 'already delivered') say(false, site, `${who}: claimed but no delivery line`, 'a delivery stopped part way; check submission-created by hand')
+      if (res.ok && failed.has(s.id)) {
+        // Not a failure line each time: the first failure alerted, and the
+        // hourly form check repeats it. Slack hears when it finally goes.
+        if (out.result === 'sent on retry') say(false, site, `${who}: failed email sent on retry`, 'delivered late; nothing to do')
+        else say('warn', site, `${who}: email failed earlier`, out.result)
+      } else if (res.ok && out.result === 'already delivered') say(false, site, `${who}: claimed but no delivery line`, 'a delivery stopped part way; check submission-created by hand')
       else if (res.ok) say(false, site, `${who}: rescued, delivered late by the sweep`, `${out.result}; Netlify never ran submission-created for it`)
       else say(false, site, `${who}: sweep could not deliver it`, `form-redeliver answered ${res.status}${out.result || out.error ? `: ${out.result || out.error}` : ''}`)
     }
   }
-  if (!missing) say(true, site, 'every real submission of the last 48 hours has a delivery line')
+  if (!missing) say(true, site, 'every real submission of the last 48 hours was delivered')
 }
 
 for (const site of sites) {

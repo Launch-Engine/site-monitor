@@ -26,7 +26,7 @@ By hand: `/forms-check` in Claude Code, or
 
 ## Sweep: nothing is lost when Netlify's event doesn't fire
 
-`form-sweep.yml` runs `node forms.mjs --sweep` every 10 minutes. Any real submission of the last 48 hours, over 3 minutes old, with no line in the site's delivery log goes to the site's `form-redeliver`, which delivers it exactly once (the site claims each submission before emailing or saving it). Each rescue posts to Slack. `--sweep --dry` (or a push to a branch) only lists them. Started Oct 28, 2026 after two vendor questions to Falcon never reached maintenance@.
+`form-sweep.yml` runs `node forms.mjs --sweep` every 10 minutes. Any real submission of the last 48 hours, over 3 minutes old, with no line in the site's delivery log goes to the site's `form-redeliver`, which delivers it exactly once (the site claims each submission before emailing or saving it). Each rescue posts to Slack. A submission whose email failed (its line says `failed`) goes to `form-redeliver` too: the site tries the email again at most once an hour, and Slack hears when it goes. After 48 hours it has to be forwarded by hand from Netlify Forms. `--sweep --dry` (or a push to a branch) only lists them. Started Oct 28, 2026 after two vendor questions to Falcon never reached maintenance@.
 
 ## Spam folder
 
