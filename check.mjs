@@ -26,7 +26,14 @@ const sites = config.sites.filter(s => !filter || s.name.toLowerCase().includes(
 
 const failures = []
 const lines = []
-const say = (ok, site, what, detail = '') => {
+// Every check, pass and fail, for issues.mjs (the Bugs board). meta.id is the
+// stable check id (the same problem keeps the same id run after run); meta.label
+// is a short stable title; meta.status is an HTTP status when there is one;
+// meta.safe replaces the detail in what is sent.
+const results = []
+const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '')
+const say = (ok, site, what, detail = '', meta = {}) => {
+  results.push({ key: `${slug(site.name)}:${meta.id}`, ok: !!ok, site: site.name, title: `${site.name}: ${meta.label || what}`, check: meta.label || what, status: meta.status ?? null, details: ok ? '' : String(meta.safe ?? detail) })
   const line = `  ${ok ? 'ok  ' : 'FAIL'}  ${what}${detail ? `  (${detail})` : ''}`
   lines.push(line)
   console.log(line)
@@ -96,7 +103,7 @@ async function branchHead(repo, branch) {
 let netlify = await netlifySites()
 if (netlify.skipped) {
   console.log(`\nDeploy checks skipped: ${netlify.skipped}`)
-  if (process.env.CI) say(false, { name: 'Monitor' }, 'Netlify deploy checks ran', netlify.skipped)
+  if (process.env.CI) say(false, { name: 'Monitor' }, 'Netlify deploy checks ran', netlify.skipped, { id: 'netlify-token', label: 'Netlify deploy checks ran' })
   netlify = null
 }
 
@@ -107,32 +114,34 @@ for (const site of sites) {
   for (const p of site.pages || ['/']) {
     const page = typeof p === 'string' ? { path: p, status: 200 } : { status: 200, ...p }
     const r = await fetchStatus(site.url + page.path)
-    if (r.error) say(false, site, `${page.path} loads`, r.error)
-    else if (r.status !== page.status) say(false, site, `${page.path} loads`, `got ${r.status}, expected ${page.status}`)
-    else if (r.body.toLowerCase().includes(EDGE_ERROR)) say(false, site, `${page.path} loads`, 'Netlify edge function crashed')
-    else say(true, site, `${page.path} loads`)
+    const m = { id: `page:${page.path}`, label: `${page.path} loads`, status: r.status || null }
+    if (r.error) say(false, site, `${page.path} loads`, r.error, m)
+    else if (r.status !== page.status) say(false, site, `${page.path} loads`, `got ${r.status}, expected ${page.status}`, m)
+    else if (r.body.toLowerCase().includes(EDGE_ERROR)) say(false, site, `${page.path} loads`, 'Netlify edge function crashed', m)
+    else say(true, site, `${page.path} loads`, '', m)
   }
 
   for (const rd of site.redirects || []) {
     const r = await fetchStatus(rd.from)
     const ok = r.status === rd.status && r.location === rd.to
-    say(ok, site, `${rd.from} redirects to ${rd.to}`, ok ? '' : `got ${r.status} ${r.location || r.error || ''}`.trim())
+    const from = new URL(rd.from)
+    say(ok, site, `${rd.from} redirects to ${rd.to}`, ok ? '' : `got ${r.status} ${r.location || r.error || ''}`.trim(), { id: `redirect:${from.host}${from.pathname}`, label: `${from.host}${from.pathname} redirects to ${rd.to}`, status: r.status || null })
   }
 
   const cert = await certDaysLeft(host)
-  if (cert.error) say(false, site, 'certificate valid', cert.error)
-  else say(cert.days > CERT_WARN_DAYS, site, `certificate valid for ${cert.days} more days`, cert.days > CERT_WARN_DAYS ? '' : 'renew now')
+  if (cert.error) say(false, site, 'certificate valid', cert.error, { id: 'cert', label: 'certificate valid' })
+  else say(cert.days > CERT_WARN_DAYS, site, `certificate valid for ${cert.days} more days`, cert.days > CERT_WARN_DAYS ? '' : 'renew now', { id: 'cert', label: 'certificate valid', safe: `${cert.days} days left, renew now` })
 
   if (netlify) {
     const ns = site.netlify ? netlify.byId.get(site.netlify) : netlify.byHost.get(host)
-    if (!ns) say(true, site, 'no Netlify site found for this host; deploy check skipped')
+    if (!ns) say(true, site, 'no Netlify site found for this host; deploy check skipped', '', { id: 'deploy' })
     else {
       const d = ns.published_deploy || {}
-      say(d.state === 'ready', site, 'published Netlify deploy is healthy', d.state ? `state ${d.state}` : 'nothing published')
+      say(d.state === 'ready', site, 'published Netlify deploy is healthy', d.state ? `state ${d.state}` : 'nothing published', { id: 'deploy', label: 'published Netlify deploy is healthy' })
       if (site.repo && d.commit_ref) {
         const head = await branchHead(site.repo, site.branch || 'main')
-        if (!head) say(true, site, `could not read ${site.repo} ${site.branch || 'main'}; drift check skipped`)
-        else say(head === d.commit_ref, site, 'live deploy matches the repo', head === d.commit_ref ? '' : `live ${d.commit_ref.slice(0, 7)}, ${site.branch || 'main'} is ${head.slice(0, 7)}. A merge did not deploy; trigger a Netlify build.`)
+        if (!head) say(true, site, `could not read ${site.repo} ${site.branch || 'main'}; drift check skipped`, '', { id: 'drift' })
+        else say(head === d.commit_ref, site, 'live deploy matches the repo', head === d.commit_ref ? '' : `live ${d.commit_ref.slice(0, 7)}, ${site.branch || 'main'} is ${head.slice(0, 7)}. A merge did not deploy; trigger a Netlify build.`, { id: 'drift', label: 'live deploy matches the repo', safe: 'A merge did not deploy; trigger a Netlify build.' })
       }
     }
   }
@@ -141,5 +150,6 @@ for (const site of sites) {
 const summary = failures.length ? `${failures.length} problem${failures.length > 1 ? 's' : ''}:\n${failures.map(f => `• ${f}`).join('\n')}` : `All checks passed across ${sites.length} sites.`
 console.log(`\n${summary}`)
 writeFileSync('failures.txt', failures.join('\n'))
+writeFileSync('results.json', JSON.stringify(results))
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### Site monitor\n\n${summary}\n\n<details><summary>Every check</summary>\n\n\`\`\`\n${lines.join('\n')}\n\`\`\`\n</details>\n`)
 process.exit(failures.length ? 1 : 0)

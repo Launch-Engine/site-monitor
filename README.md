@@ -118,6 +118,31 @@ printed but do not fail the check, because third-party embeds throw.
    Launch-Engine org; sites in other orgs (Supra, Elite Realty, Dream Team)
    get the hourly monitor but not the PR check.
 
+## Bugs board
+
+`monitor.yml`, `forms.yml` and `form-sweep.yml` also send every failure to
+Mission Control's Bugs board (`POST https://app.launchengine.com/api/issues/external`,
+`issues.mjs`). Slack is unchanged and still posts first. Indexing and the PR
+check (`site-check.yml`) are not sent.
+
+- `check.mjs` and `forms.mjs` write `results.json` (every check, pass and fail).
+  `issues.mjs` posts each failure and, when a key that failed on the previous run
+  of the same workflow passes now, one `recovered`. The failing keys are kept
+  between runs with `actions/cache` (`failing-keys.json`). The first run sends
+  no recoveries. At most 30 posts per run.
+- Keys are stable, so repeats count on one open row: `<site-slug>:<check>`, for
+  example `falconco:page:/contact`, `falconco:cert`, `falconco:deploy`,
+  `falconco:drift`, `falconco:redirect:www.example.com/`,
+  `site-falconco:form:<form>:workspace` (also `route`, `netlify`, `email`,
+  `monday`, `test-saved`, `test-email`, `test-lead`, `count:*`, `sweep:*`).
+- Sent: the check name, the site, a status code if there is one, and a short
+  message. Never form lead data, submitter addresses (any email is stripped),
+  response bodies or anything personal.
+- Secret `ISSUES_INTAKE_TOKEN_WEBSITES` on this repo. Unset: the step logs
+  "ISSUES_INTAKE_TOKEN_WEBSITES not set; Slack only" and does nothing. A network
+  or HTTP error is logged and never fails the run.
+- Tests: `npm test` (`tests/issues.test.mjs`, Node's built-in runner).
+
 ## Secrets (set on this repo)
 
 This repo is public, and org secrets marked "private repositories" are not
@@ -129,6 +154,7 @@ selected-repo access that includes this one.
 |---|---|---|
 | `NETLIFY_AUTH_TOKEN` | reads published deploy state across both Netlify teams | yes in CI: the run fails without it, so deploy checks can't quietly stop |
 | `SLACK_ALERT_WEBHOOK_URL` | where failures are posted | no, email fallback |
+| `ISSUES_INTAKE_TOKEN_WEBSITES` | bearer token for Mission Control's Bugs board (see "Bugs board") | no, logs "Slack only" |
 | `GH_READ_TOKEN` | fine-grained token with read access to the site repos, for the drift check | no, drift check skipped |
 | `GSC_SERVICE_ACCOUNT_JSON` | the whole JSON key file of the Search Console service account (`claude-ga-reader@...`), pasted as is. Scope requested: `webmasters` | no, the indexing job warns and passes |
 

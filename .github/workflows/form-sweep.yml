@@ -31,6 +31,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      # Bugs board: last run's failing keys, so a pass after a failure sends "recovered" once.
+      - name: Restore last run's failing keys
+        uses: actions/cache/restore@v4
+        with:
+          path: failing-keys.json
+          key: failing-keys-form-sweep-${{ github.run_id }}
+          restore-keys: failing-keys-form-sweep-
+
       - name: Deliver what Netlify never did
         env:
           NETLIFY_AUTH_TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
@@ -52,3 +60,21 @@ jobs:
           [ -n "$fails" ] && text="$text$nl\`\`\`$fails\`\`\`"
           text="$text$nl<$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID|Details>"
           curl -s -X POST -H 'Content-Type: application/json' -d "$(jq -n --arg t "$text" '{text: $t}')" "$SLACK_ALERT_WEBHOOK_URL"
+
+      # Also send failures (and recoveries) to Mission Control's Bugs board. Never
+      # fails the run and never touches the Slack step above; without the secret it
+      # logs "Slack only" and does nothing.
+      - name: Send to the Bugs board
+        if: always()
+        continue-on-error: true
+        env:
+          ISSUES_INTAKE_TOKEN_WEBSITES: ${{ secrets.ISSUES_INTAKE_TOKEN_WEBSITES }}
+        run: node issues.mjs || true
+
+      - name: Save failing keys
+        if: always()
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: failing-keys.json
+          key: failing-keys-form-sweep-${{ github.run_id }}

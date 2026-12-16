@@ -13,6 +13,13 @@ Failures post to Slack #site-monitor with the form, the time and a masked
 address. A real submission that missed a destination is still in Netlify
 Forms: get it to the team, then fix the cause.
 
+Bugs board: the same failures also go to Mission Control's Bugs board, one open
+row per problem (key `<site>:form:<form>:<check>`), plus a one-time "recovered"
+when it passes again. Only the check, site, status and a short message are sent:
+never a lead's data or an address. Slack is unchanged. Needs the repo secret
+`ISSUES_INTAKE_TOKEN_WEBSITES`; without it the step logs and does nothing. See
+README.md, "Bugs board".
+
 Each site provides `/.netlify/functions/form-status` (delivery log, setup,
 received lookup; needs `FORM_CHECK_SECRET`), so client keys never leave the
 site. Reference implementation and routing table: `Launch-Engine/site-falconco`
