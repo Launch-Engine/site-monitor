@@ -20,7 +20,10 @@
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
-const URL_DEFAULT = 'https://app.launchengine.com/api/issues/external'
+// The API's own Heroku address. app.launchengine.com is only the Netlify site
+// (no /api proxy: it answers Netlify's 404 page), and api.app.launchengine.com
+// is edge-gated (403 to outside callers). Checked 2026-12-15.
+const URL_DEFAULT = 'https://le-workspace-api-ca17fd357822.herokuapp.com/api/issues/external'
 const MAX_POSTS = 30
 const TIMEOUT_MS = 15_000
 const EMAIL = /[^\s@<>()"']*@[^\s@<>()"']+/g
