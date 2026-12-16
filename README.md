@@ -121,8 +121,8 @@ printed but do not fail the check, because third-party embeds throw.
 ## Bugs board
 
 `monitor.yml`, `forms.yml` and `form-sweep.yml` also send every failure to
-Mission Control's Bugs board (`POST https://app.launchengine.com/api/issues/external`,
-`issues.mjs`). Slack is unchanged and still posts first. Indexing and the PR
+Mission Control's Bugs board (`POST https://le-workspace-api-ca17fd357822.herokuapp.com/api/issues/external`,
+`issues.mjs`; not app.launchengine.com, which is only the website and answers 404). Slack is unchanged and still posts first. Indexing and the PR
 check (`site-check.yml`) are not sent.
 
 - `check.mjs` and `forms.mjs` write `results.json` (every check, pass and fail).
